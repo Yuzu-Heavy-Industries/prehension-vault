@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YUZU-98 · ops · Ink Sepolia</title>
+<style>
+:root { --bg:#E9E4D4; --card:#F6F2E6; --ink:#1B1F2A; --muted:#5B6070; --line:#B9B29B; --red:#D2402B; --green:#28FF68; --crt:#0B0E14; --amber:#FFB000; }
+* { box-sizing: border-box; }
+body { margin:0; padding:16px; background:var(--bg); color:var(--ink); font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+h1 { font-size:16px; margin:0 0 2px; letter-spacing:.04em; }
+.sub { color:var(--muted); font-size:11px; margin-bottom:12px; }
+.bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:12px; }
+button { font:inherit; font-weight:700; padding:6px 14px; border:2px solid var(--ink); background:var(--card); color:var(--ink); cursor:pointer; box-shadow:2px 2px 0 var(--ink); }
+button:active { transform:translate(2px,2px); box-shadow:none; }
+button:disabled { opacity:.5; cursor:wait; }
+label { cursor:pointer; user-select:none; }
+.status { color:var(--muted); font-size:11px; }
+section { background:var(--card); border:2px solid var(--ink); margin-bottom:14px; }
+section > h2 { margin:0; padding:6px 10px; font-size:12px; background:var(--ink); color:var(--amber); letter-spacing:.08em; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px; background:var(--line); }
+.cell { background:var(--crt); color:var(--green); padding:10px; }
+.cell b { display:block; font-size:22px; }
+.cell span { color:#94A3B8; font-size:10px; text-transform:uppercase; letter-spacing:.06em; }
+.pad { padding:8px 10px; overflow-x:auto; }
+table { border-collapse:collapse; width:100%; }
+th, td { text-align:left; padding:4px 8px; border-bottom:1px dashed var(--line); white-space:nowrap; }
+th { font-size:10px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
+a { color:var(--red); }
+.k { font-weight:700; }
+.empty { color:var(--muted); padding:10px; }
+.note { color:var(--muted); font-size:10.5px; padding:6px 10px; border-top:1px dashed var(--line); }
+</style>
+</head>
+<body>
+<h1>YUZU-98 · OPS · INK SEPOLIA (763373)</h1>
+<div class="sub">Unlisted read-only dashboard. Direct RPC reads, no backend, no keys.</div>
+<div class="bar">
+  <button id="opsRefresh" type="button">Refresh</button>
+  <label><input type="checkbox" id="opsExcl" checked> Exclude deployer (<span id="opsDepShort"></span>)</label>
+  <span class="status" id="opsStatus">starting…</span>
+</div>
+
+<section>
+  <h2>A · SCORECARD</h2>
+  <div class="grid" id="opsScore"></div>
+  <div class="note">Tester wallets = distinct actors across mints, unseals, faucet claims, swaps, bolts and reward claims. Active vaults = minted units whose vault holds Liquid NAV above zero.</div>
+</section>
+
+<section>
+  <h2>B · RECENT ON-CHAIN ACTIVITY</h2>
+  <div class="pad"><table><thead><tr><th>time</th><th>event</th><th>wallet</th><th>detail</th><th>tx</th></tr></thead><tbody id="opsFeed"></tbody></table></div>
+</section>
+
+<section>
+  <h2>C · MINTED UNIT DIRECTORY</h2>
+  <div class="pad"><table><thead><tr><th>unit</th><th>owner</th><th>vault</th><th>liquid NAV</th><th>bolt</th><th>slot-3 AI key</th></tr></thead><tbody id="opsDir"></tbody></table></div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<script>
+(function () {
+  "use strict";
+  var CFG = {"rpc":"https://rpc-gel-sepolia.inkonchain.com","explorer":"https://explorer-sepolia.inkonchain.com","chainId":763373,"deployer":"0x1e3A4806c06d09eaDC3D8a708F28F5aBAc85EF50","deployBlock":68298000,"mainframe":"0x0A8757d7F0A0861dae7b0e181edeea64D975154D","seeder":"0x5548ea238435a75562b91be84ab2F2cC04114Bf6","lens":"0x9F96A0D88D6E58683328023Bcc2B6f5F2151C9b8","faucet":"0x1e7a3884Cd1F10eBB4FD781e51AeD0005d95c29b","dripper":"0x69279829b53bfF5D46C64d8Eb04b66F25AcA5988","vaults":["0x12d2F786A74131e11Aa0E4B20D324b1b2673E345","0xcD261213ba73bEfD83279fdd6bBC81C19Ef6dCDF","0x241ce1d640D64141C8340eB0167B6A39e482b294","0x1A8722c90Be41892aEC5b4c11F553f9645CAEf74","0x786B80e6c2edf2038A75e011c99876b1Fc9DE6Dc","0x6C7518849754DAE09d32A979178eA15F975E9855","0xFd0D9cDfe8c9C49767e932e78BF00B80Ecc7ff19","0x38b0697DEf363d896BF4a836612F091b930Acbdc","0x7708D499897Dd07FB4cD87CE003e2860b87E88E3","0x54c72945A990a4885107d27c5f81B49FA161FBE9","0x017CA197ea985577793C1e177786aF3056FE01E1","0x112FF013A149821790Bb6D45F51ed1cB71Cb30AC","0x77Ac2B9c673E6091c2E99a6503Ea5E911f16A142","0x6C5b80Ca58E45447B89FFB81F05B9B39605d2506","0x3cC899F0dd3645D0BDaE353A2Ad805Bc3e27A220","0x0732a9B9213645848F7D544478844Ba8ee5DeB12","0xE164F1a5F49232acd04C7E5Cd62FdC34E781F6A7","0x4080eCAD675DA747afEf64c8214630A2412a725f","0x192e77523887f8AE1D81Fa6A7A9d7d6A2315B602","0xb448249681C3a6B4586684EDCFD2B20A5F636535","0x0e3AbBB0328758e965c61FA5817e4191C522C14c","0x368583159D12Df6d75E5C24A0b916389Ca925799","0x0a82f882705e819E88710e82D7A26b8b6C9175E3","0x0f058d7E65dED63C8bfEfcD6644d199BcE723D75","0xE7480e94AC85c5da216C899090f81dC2655F231D","0x4c393D85fE3D534B0ACb73F448FB44F969f28E5e","0x74516Ff5e91f5F1771d5d39DacD5BAaE66a47538","0xbd898A19A5b947A40fB3425929Df0f353a283927","0xD0Fa7A67546d0774E42b206a66d990658E62Bb5f","0xbaCF259eAC64eA1BbdEA432e4599c5Aa74A9e2fa","0x237cA23357Db6b9615dc71960b8F49EA31E0c0c1","0x246AF0bdd349E3e2D98962fa8C70D8436bC793F0","0xDEc96fAA57763E69F5C07D69182694524C4fA654","0xb063D9fEEC0F157754384cbb67D4bc5A26c37A28","0x7c19Dc4a894e67945Ae32F5c467b416D9ab3308b","0x93C96F1B7541C1068ccC717d9df29d2aaA3210a2","0x43A8E008941f8Ce1893210Ff08d38f15bB590A0E","0xbEe0F4aFB5541408bEFdadcd4bfb2996dcfBef1D","0x2F450e327c6A5B466Cfa270D3c35C6DffBa621e9","0x9F444D13DfcA16E56Df98CB59d3ac68Ad96F6bCf","0x5941dac2d6225b4c428397eE94FF408ff26A7Ce4","0xED9B98d5a38CeAEFB48F5C28FFC74fFfE7Af9d81","0xa4f6AcdA2Bb4b94529e0BF46bC324d74Bb24AC9a","0x370A75C1fC9C15B67C222633072fCa730E949744","0x2091960d91867F9934C22b5b2152a48E0195324C","0x62A06fdc0749D8a8D3b3853df7F11f0740D1c3D7","0xBc38D04210D2e99457bc5b21ffBF1d7976b8dEE7","0x2c454e1B44a336673272dE4CA009ffe1940E3A6F","0x855972daCb844aB7b98ddD2b0eEeF60eBc0d40eE","0xE5b598FbD46e9f3FF35632F9d0BDb43513033737"]};
+  var ABIS = {"lens":["function quote(address tokenIn, address tokenOut, uint256 amountIn) view returns (uint256)","function valueOf(address asset, uint256 amount) view returns (uint256)","function getLiquidNavUsd(address vault) view returns (uint256)","function tryGetNav(address vault) view returns (uint256 liquidNav, uint256 displayNav, bool anyStale)","function requireFresh(address) view"],"mainframe":["function tokenURI(uint256) view returns (string)","function ownerOf(uint256) view returns (address)","function balanceOf(address) view returns (uint256)","function commissionedCount() view returns (uint256)","function grade(uint256) view returns (uint8)","function unsealCommitBlock(uint256) view returns (uint256)","function isGutted(uint256) view returns (bool)","function boltState(uint256) view returns (uint8)","function getVaultAddress(uint256) view returns (address)","function commitUnseal(uint256)","function revealUnseal(uint256)","event UnsealCommitted(uint256 indexed tokenId, uint256 targetBlock)","event UnsealRevealed(uint256 indexed tokenId, uint8 grade, uint256 roll, bool windowMissed)"],"vault":["function tokenId() view returns (uint256)","function coldGuardian() view returns (address)","function recoveryAddress() view returns (address)","function guardianNonce() view returns (uint256)","function guardianEpoch() view returns (uint256)","function queueEpoch() view returns (uint256)","function guardianFrozen() view returns (bool)","function lossBudgetBps() view returns (uint16)","function executeTier1Swap(address tokenIn, address tokenOut, uint256 amountIn, bytes[] pythUpdateData) payable","function executeTier3Action(uint8 actionType, address target, address asset, uint256 amount, bytes32 extraData, uint256 deadline, bytes guardianSig)","function decommissionAndRaidSeed(uint256 deadline, bytes guardianSig, bytes[] pythUpdateData) payable","function claimExternalNftReward(address target, bytes data, address[] guardedNfts)","event Tier1SwapExecuted(address indexed caller, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut)","event ExternalRewardClaimed(address indexed caller, address indexed target, bytes4 indexed selector, uint256 ethWrapped)","function aiSessionKey() view returns (address)","function aiSessionExpiry() view returns (uint256)"]};
+  var NAV = {"fn":"tryGetNav","idx":0,"n":3,"dec":18};
+  var $ = function (id) { return document.getElementById(id); };
+  var DEP = CFG.deployer.toLowerCase();
+  function short(a) { return a ? a.slice(0, 6) + "\u2026" + a.slice(-4) : "\u2013"; }
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+  function link(href, text) { var a = el("a", text); a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer"; return a; }
+  function setStatus(t) { $("opsStatus").textContent = t; }
+  $("opsDepShort").textContent = short(CFG.deployer);
+
+  if (!window.ethers) { setStatus("ethers failed to load from the CDN. Reload the page."); return; }
+  var E = window.ethers;
+  var prov = new E.JsonRpcProvider(CFG.rpc, CFG.chainId, { staticNetwork: E.Network.from(CFG.chainId) });
+  var EV = new E.Interface([
+    "event MainframeMinted(uint256 indexed tokenId, address indexed owner, address vault)",
+    "event UnsealCommitted(uint256 indexed tokenId, uint256 targetBlock)",
+    "event UnsealRevealed(uint256 indexed tokenId, uint8 grade, uint256 roll, bool windowMissed)",
+    "event UnitBoltedForSale(uint256 indexed tokenId, uint256 boltEpoch, uint256 timestamp)",
+    "event UnitUnbolted(uint256 indexed tokenId, bool forcedByGuardian)",
+    "event Tier1SwapExecuted(address indexed caller, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut)",
+    "event ExternalRewardClaimed(address indexed caller, address indexed target, bytes4 indexed selector, uint256 ethWrapped)",
+    "event RewardClaimed(address indexed claimer, uint256 nfts, uint256 paid)",
+    "event FaucetUsed(address indexed to, uint256 nftId)"
+  ]);
+  var ADDRS = [CFG.mainframe, CFG.seeder, CFG.faucet, CFG.dripper].concat(CFG.vaults);
+  var S = { events: [], seen: {}, last: CFG.deployBlock - 1, txFrom: {}, ts: {}, dir: [], busy: false };
+
+  async function pmap(items, n, fn) {
+    var out = new Array(items.length), i = 0;
+    async function worker() { while (i < items.length) { var k = i++; out[k] = await fn(items[k], k); } }
+    var ws = []; for (var w = 0; w < Math.min(n, items.length); w++) ws.push(worker());
+    await Promise.all(ws); return out;
+  }
+  async function fetchRange(a, b, depth) {
+    try { return await prov.getLogs({ address: ADDRS, fromBlock: a, toBlock: b }); }
+    catch (e) {
+      if (b > a && depth < 14) { var m = Math.floor((a + b) / 2); var l = await fetchRange(a, m, depth + 1); var r = await fetchRange(m + 1, b, depth + 1); return l.concat(r); }
+      throw e;
+    }
+  }
+  function ingest(log) {
+    var p; try { p = EV.parseLog({ topics: log.topics.slice(), data: log.data }); } catch (e) { return; }
+    if (!p) return;
+    var key = log.transactionHash + ":" + log.index; if (S.seen[key]) return; S.seen[key] = 1;
+    var a = p.args, ev = { block: log.blockNumber, tx: log.transactionHash, idx: log.index, name: p.name, actor: null, token: null, detail: "" };
+    if (p.name === "MainframeMinted") { ev.kind = "mint"; ev.actor = a.owner; ev.token = Number(a.tokenId); ev.vault = a.vault; ev.detail = "crate #" + String(ev.token).padStart(4, "0"); }
+    else if (p.name === "UnsealCommitted") { ev.kind = "unseal commit"; ev.token = Number(a.tokenId); ev.detail = "#" + String(ev.token).padStart(4, "0") + " target block " + a.targetBlock; ev.needTx = true; }
+    else if (p.name === "UnsealRevealed") { ev.kind = "unseal"; ev.token = Number(a.tokenId); ev.detail = "#" + String(ev.token).padStart(4, "0") + " grade " + Number(a.grade) + (a.windowMissed ? " (window missed)" : ""); ev.needTx = true; }
+    else if (p.name === "UnitBoltedForSale") { ev.kind = "bolt"; ev.token = Number(a.tokenId); ev.detail = "#" + String(ev.token).padStart(4, "0"); ev.needTx = true; }
+    else if (p.name === "UnitUnbolted") { ev.kind = "unbolt"; ev.token = Number(a.tokenId); ev.detail = "#" + String(ev.token).padStart(4, "0"); ev.needTx = true; }
+    else if (p.name === "Tier1SwapExecuted") { ev.kind = "swap"; ev.actor = a.caller; ev.detail = "vault " + short(log.address); }
+    else if (p.name === "ExternalRewardClaimed") { ev.kind = "reward"; ev.actor = a.caller; ev.detail = "vault " + short(log.address); }
+    else if (p.name === "RewardClaimed") { ev.kind = "reward"; ev.actor = a.claimer; ev.detail = Number(a.nfts) + " NFT(s)"; }
+    else if (p.name === "FaucetUsed") { ev.kind = "faucet"; ev.actor = a.to; ev.detail = "test tokens"; }
+    else return;
+    if (ev.kind === "reward") { var rk = "reward:" + ev.tx; if (S.seen[rk]) return; S.seen[rk] = 1; }
+    S.events.push(ev);
+  }
+  async function scan() {
+    var head = await prov.getBlockNumber();
+    if (head <= S.last) return head;
+    var ranges = [];
+    for (var s = S.last + 1; s <= head; s += 1000) ranges.push([s, Math.min(head, s + 999)]);
+    var done = 0;
+    await pmap(ranges, 5, async function (r) { var logs = await fetchRange(r[0], r[1], 0); logs.forEach(ingest); done++; setStatus("scanning " + done + "/" + ranges.length + " chunks\u2026"); });
+    S.last = head;
+    S.events.sort(function (x, y) { return x.block - y.block || x.idx - y.idx; });
+    var need = S.events.filter(function (e) { return e.needTx && !e.actor; });
+    await pmap(need, 8, async function (e) {
+      if (!S.txFrom[e.tx]) { try { var t = await prov.getTransaction(e.tx); S.txFrom[e.tx] = t ? t.from : ""; } catch (x) { S.txFrom[e.tx] = ""; } }
+      e.actor = S.txFrom[e.tx] || null;
+    });
+    return head;
+  }
+  async function navOf(vault) {
+    try {
+      var c = new E.Contract(CFG.lens, ABIS.lens, prov);
+      var r = await c[NAV.fn](vault); var raw = NAV.n > 1 ? r[NAV.idx] : r;
+      return Number(E.formatUnits(raw, NAV.dec));
+    } catch (e) { return null; }
+  }
+  async function loadDir() {
+    var minted = S.events.filter(function (e) { return e.kind === "mint"; });
+    var mf = new E.Contract(CFG.mainframe, ABIS.mainframe, prov);
+    S.dir = await pmap(minted, 4, async function (m) {
+      var row = { id: m.token, vault: m.vault, owner: m.actor, nav: null, bolt: "?", ai: "?" };
+      try { row.owner = await mf.ownerOf(m.token); } catch (e) { /* keep minted owner */ }
+      row.nav = await navOf(m.vault);
+      try { var b = Number(await mf.boltState(m.token)); row.bolt = b === 0 ? "unbolted" : "bolted (state " + b + ")"; } catch (e) { row.bolt = "?"; }
+      try {
+        var v = new E.Contract(m.vault, ABIS.vault, prov); var rr = await Promise.all([v.aiSessionKey(), v.aiSessionExpiry()]);
+        var live = rr[0] !== E.ZeroAddress && Number(rr[1]) > Math.floor(Date.now() / 1000);
+        row.ai = live ? "active \u00b7 " + short(rr[0]) + " \u00b7 until " + new Date(Number(rr[1]) * 1000).toLocaleString() : "off";
+      } catch (e) { row.ai = "?"; }
+      return row;
+    });
+  }
+  function excl() { return $("opsExcl").checked; }
+  function keep(addr) { return !excl() || !addr || addr.toLowerCase() !== DEP; }
+  async function ensureTs(blocks) {
+    var need = blocks.filter(function (b) { return !S.ts[b]; });
+    await pmap(need, 6, async function (b) { try { var bl = await prov.getBlock(b); S.ts[b] = bl ? bl.timestamp : 0; } catch (e) { S.ts[b] = 0; } });
+  }
+  function stat(box, label, val) { var c = el("div", null, "cell"); c.appendChild(el("b", String(val))); c.appendChild(el("span", label)); box.appendChild(c); }
+  async function render() {
+    var evs = S.events.filter(function (e) { return keep(e.actor); });
+    var wallets = {}; evs.forEach(function (e) { if (e.actor) wallets[e.actor.toLowerCase()] = 1; });
+    var dir = S.dir.filter(function (r) { return keep(r.owner); });
+    var count = function (k) { return evs.filter(function (e) { return e.kind === k; }).length; };
+    var box = $("opsScore"); box.textContent = "";
+    stat(box, "unique tester wallets", Object.keys(wallets).length);
+    stat(box, "faucet claims", count("faucet"));
+    stat(box, "minted crates", count("mint"));
+    stat(box, "unseals", count("unseal"));
+    stat(box, "live swaps", count("swap"));
+    stat(box, "active vaults", dir.filter(function (r) { return r.nav != null && r.nav > 0; }).length);
+    var feed = evs.slice().reverse().slice(0, 100); await ensureTs(feed.map(function (e) { return e.block; }).filter(function (v, i, a) { return a.indexOf(v) === i; }));
+    var tb = $("opsFeed"); tb.textContent = "";
+    if (!feed.length) { var tr0 = el("tr"); var td0 = el("td", "no activity yet", "empty"); td0.colSpan = 5; tr0.appendChild(td0); tb.appendChild(tr0); }
+    feed.forEach(function (e) {
+      var tr = el("tr"); var t = S.ts[e.block];
+      tr.appendChild(el("td", t ? new Date(t * 1000).toISOString().replace("T", " ").slice(0, 19) + "Z" : "block " + e.block));
+      tr.appendChild(el("td", e.kind, "k"));
+      var w = el("td"); if (e.actor) { var a = link(CFG.explorer + "/address/" + e.actor, short(e.actor)); a.title = e.actor; w.appendChild(a); } else w.textContent = "\u2013"; tr.appendChild(w);
+      tr.appendChild(el("td", e.detail));
+      var x = el("td"); x.appendChild(link(CFG.explorer + "/tx/" + e.tx, short(e.tx))); tr.appendChild(x);
+      tb.appendChild(tr);
+    });
+    var db = $("opsDir"); db.textContent = "";
+    if (!dir.length) { var tr1 = el("tr"); var td1 = el("td", "no minted units", "empty"); td1.colSpan = 6; tr1.appendChild(td1); db.appendChild(tr1); }
+    dir.forEach(function (r) {
+      var tr = el("tr");
+      tr.appendChild(el("td", "#" + String(r.id).padStart(4, "0"), "k"));
+      var o = el("td"); var oa = link(CFG.explorer + "/address/" + r.owner, short(r.owner)); oa.title = r.owner; o.appendChild(oa); tr.appendChild(o);
+      var v = el("td"); var va = link(CFG.explorer + "/address/" + r.vault, short(r.vault)); va.title = r.vault; v.appendChild(va); tr.appendChild(v);
+      tr.appendChild(el("td", r.nav == null ? "n/a" : "$" + r.nav.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })));
+      tr.appendChild(el("td", r.bolt)); tr.appendChild(el("td", r.ai));
+      db.appendChild(tr);
+    });
+  }
+  async function refresh() {
+    if (S.busy) return; S.busy = true; $("opsRefresh").disabled = true;
+    try {
+      var head = await scan(); await loadDir(); await render();
+      setStatus("scanned blocks " + CFG.deployBlock + "\u2013" + head + " \u00b7 " + S.events.length + " events \u00b7 updated " + new Date().toLocaleTimeString());
+    } catch (e) { setStatus("error: " + String((e && (e.shortMessage || e.message)) || e).slice(0, 200)); }
+    S.busy = false; $("opsRefresh").disabled = false;
+  }
+  $("opsRefresh").addEventListener("click", refresh);
+  $("opsExcl").addEventListener("change", function () { render().catch(function () { /* next refresh */ }); });
+  refresh();
+})();
+</script>
+</body>
+</html>
