@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
+// aliased: PrehensionSafeGuard.sol declares its own IERC165 and tests import both files
+import {IPostQuantumAccount, IERC165 as IERC165Std} from "./interfaces/IPostQuantumAccount.sol";
+
 /// @title PrehensionVault
 /// @notice A smart account with no ECDSA anywhere. Authority is a chain of one-time WOTS+ keys
 ///         (w = 16, 67 chains) built only on keccak256, with FIPS 205-style tweakable hashing:
@@ -11,7 +14,7 @@ pragma solidity 0.8.24;
 ///         perishes, and every signature commits to the hash of the key that comes next.
 /// @dev    EXPERIMENTAL, UNAUDITED. Account-level security rests on keccak256 (Grover only),
 ///         not on secp256k1 (Shor). It does not make the chain it runs on post-quantum.
-contract PrehensionVault {
+contract PrehensionVault is IPostQuantumAccount, IERC165Std {
     struct Call {
         address to;
         uint256 value;
@@ -42,6 +45,7 @@ contract PrehensionVault {
     event RecoveryInitiated(uint256 indexed nonce, bytes32 indexed newPrimary, uint256 readyAt);
     event RecoveryCancelled(bytes32 indexed newPrimary);
     event RecoveryFinalized(bytes32 indexed newPrimary);
+    event RecoveryUpdated(bytes32 indexed previousRecovery, bytes32 indexed newRecovery, uint256 recoveryNonce);
 
     error BadSeed();
     error BadCommitment();
@@ -52,6 +56,7 @@ contract PrehensionVault {
     error NoPendingRecovery();
     error RecoveryNotReady();
     error DelayTooShort();
+    error RecoveryDisabled();
 
     constructor(bytes32 pkSeed_, bytes32 primary_, bytes32 recovery_, uint256 recoveryDelay_) {
         if (pkSeed_ == 0) revert BadSeed();
@@ -107,6 +112,7 @@ contract PrehensionVault {
         // burn the key BEFORE anything external runs
         primary = next;
         primaryNonce = n + 1;
+        emit PQKeyRotated(n, next); // before the batch, so it stands even if the batch fails
 
         if (pendingReadyAt != 0) {
             emit RecoveryCancelled(pendingPrimary);
@@ -146,7 +152,12 @@ contract PrehensionVault {
     /// replaces any pending one and restarts the delay; the replaced one is reported as cancelled.
     function initiateRecovery(bytes32 newPrimary, bytes32 next, bytes32[67] calldata sig) external {
         bytes32 current = recovery;
-        if (current == 0) revert NoRecovery();
+        if (current == 0) {
+            // recoveryNonce only moves off zero through setRecovery or a used recovery key, so a zero
+            // commitment with a non-zero nonce means recovery was switched off by the primary.
+            if (recoveryNonce != 0) revert RecoveryDisabled();
+            revert NoRecovery();
+        }
         if (newPrimary == 0 || next == 0 || next == current) revert BadCommitment();
         uint256 n = recoveryNonce;
         bytes32 d = recoveryDigest(newPrimary, next);
@@ -169,6 +180,36 @@ contract PrehensionVault {
         delete pendingPrimary;
         delete pendingReadyAt;
         emit RecoveryFinalized(p);
+        // recovery installs the new key at the current nonce: the commitment moves, the index does not
+        emit PQKeyRotated(primaryNonce, p);
+    }
+
+    /// @notice Replace or disable the recovery key. Not callable from outside: the only way in is a
+    ///         self-call inside a batch signed by the live primary key (execute), so a stolen recovery
+    ///         seed cannot use it and the owner needs no migration to evict that seed.
+    /// @dev    recoveryNonce is incremented here, so it stays strictly increasing. Any non-zero
+    ///         `newRecovery` MUST be a ROLE_RECOVERY commitment derived offline for nonce
+    ///         (recoveryNonce + 1), i.e. the value recoveryNonce will have AFTER this call, because
+    ///         that is the nonce initiateRecovery will verify it at. The old key is dead at once and
+    ///         any recovery signature already in flight (its digest binds the old nonce) stops
+    ///         verifying. `newRecovery == 0` disables recovery (initiateRecovery then reverts
+    ///         RecoveryDisabled) until a later setRecovery installs a fresh commitment.
+    ///         A vault built without recovery has no checked delay, so a non-zero commitment is
+    ///         refused unless recoveryDelay >= MIN_RECOVERY_DELAY (else recovery could finalize
+    ///         with no veto window). A pending recovery is cleared; execute() normally has done so
+    ///         already, this is defence in depth.
+    function setRecovery(bytes32 newRecovery) external {
+        if (msg.sender != address(this)) revert OnlySelf();
+        if (newRecovery != 0 && recoveryDelay < MIN_RECOVERY_DELAY) revert DelayTooShort();
+        bytes32 prev = recovery;
+        recovery = newRecovery;
+        uint256 n = ++recoveryNonce;
+        if (pendingReadyAt != 0) {
+            emit RecoveryCancelled(pendingPrimary);
+            delete pendingPrimary;
+            delete pendingReadyAt;
+        }
+        emit RecoveryUpdated(prev, newRecovery, n);
     }
 
     // ------------------------------------------------------------ WOTS+ verification
@@ -223,6 +264,35 @@ contract PrehensionVault {
         }
     }
 
+    // ------------------------------------------------------------ ERC-8549 facts
+
+    function pqScheme() external pure returns (string memory) {
+        return "wots+-keccak256-w16";
+    }
+
+    function pqKeyCommitment() external view returns (bytes32) {
+        return primary;
+    }
+
+    function pqKeyIndex() external view returns (uint256) {
+        return primaryNonce;
+    }
+
+    /// Always empty: both roles verify WOTS+ only, there is no ecrecover and no privileged msg.sender.
+    function classicalAuthorities() external pure returns (address[] memory) {
+        return new address[](0);
+    }
+
+    /// Always empty: anyone may relay, no second signature is ever required.
+    function classicalCosigners() external pure returns (address[] memory) {
+        return new address[](0);
+    }
+
+    /// Always empty: no proxy, no delegatecall, no modules, no fallback handler.
+    function upgradeAuthorities() external pure returns (address[] memory) {
+        return new address[](0);
+    }
+
     // ------------------------------------------------------------ receivers
 
     function onERC721Received(address, address, uint256, bytes calldata) external pure returns (bytes4) {
@@ -242,6 +312,6 @@ contract PrehensionVault {
     }
 
     function supportsInterface(bytes4 id) external pure returns (bool) {
-        return id == 0x01ffc9a7 || id == 0x150b7a02 || id == 0x4e2312e0;
+        return id == 0x01ffc9a7 || id == 0x150b7a02 || id == 0x4e2312e0 || id == type(IPostQuantumAccount).interfaceId;
     }
 }
