@@ -26,6 +26,7 @@ contract Burner {
 
 contract PrehensionVaultHardeningTest is WotsRef {
     event RecoveryCancelled(bytes32 indexed newPrimary);
+    event RecoveryUpdated(bytes32 indexed previousRecovery, bytes32 indexed newRecovery, uint256 recoveryNonce);
 
     PrehensionVault vault;
     ChainHarness h;
@@ -133,6 +134,124 @@ contract PrehensionVaultHardeningTest is WotsRef {
         emit RecoveryCancelled(p1);
         vault.initiateRecovery(p2, r2, sig);
         require(vault.pendingPrimary() == p2 && vault.recoveryNonce() == 2, "overwritten");
+    }
+
+    // ---------------- 5. setRecovery: evict or disable a compromised recovery key ----------------
+    bytes32 constant RSEED2 = keccak256("replacement recovery seed - never use");
+
+    /// A primary-signed batch holding one self-call, built for key n of vault v (test seeds).
+    function _prepSelf(PrehensionVault v, uint256 n, bytes memory data)
+        internal
+        view
+        returns (PrehensionVault.Call[] memory calls, bytes32 next, bytes32[67] memory sig)
+    {
+        calls = _one(address(v), 0, data);
+        next = _commit(SEED, P, n + 1);
+        sig = _sign(SEED, P, n, v.executeDigest(calls, 200_000, next));
+    }
+
+    function _selfCall(PrehensionVault v, uint256 n, bytes memory data) internal returns (bool ok) {
+        (PrehensionVault.Call[] memory calls, bytes32 next, bytes32[67] memory sig) = _prepSelf(v, n, data);
+        (ok,) = v.execute(calls, 200_000, next, sig);
+    }
+
+    function test_setRecoveryOnlySelf() public {
+        bytes32 r = _commit(RSEED2, R, 1);
+        vm.expectRevert(PrehensionVault.OnlySelf.selector);
+        vault.setRecovery(r);
+        vm.expectRevert(PrehensionVault.OnlySelf.selector);
+        vm.prank(address(0xBAD));
+        vault.setRecovery(bytes32(0));
+    }
+
+    /// The griefing fix: the primary evicts a stolen recovery seed in one execute, no migration.
+    function test_setRecoveryEvictsCompromisedKey() public {
+        bytes32 oldR = vault.recovery();
+        bytes32 newR = _commit(RSEED2, R, 1); // derived for (role 2, recoveryNonce + 1)
+        (PrehensionVault.Call[] memory calls, bytes32 next, bytes32[67] memory sig) =
+            _prepSelf(vault, 0, abi.encodeCall(PrehensionVault.setRecovery, (newR)));
+        vm.expectEmit(true, true, false, true);
+        emit RecoveryUpdated(oldR, newR, 1);
+        (bool ok,) = vault.execute(calls, 200_000, next, sig);
+        require(ok, "batch");
+        require(vault.recovery() == newR && vault.recoveryNonce() == 1, "rotated");
+        require(vault.primaryNonce() == 1, "primary spent once");
+
+        bytes32 newP = keccak256("some primary");
+        bytes32 nextR = _commit(RSEED2, R, 2);
+        bytes32 d = vault.recoveryDigest(newP, nextR);
+        // the compromised seed is dead at its old nonce and at the new one
+        bytes32[67] memory old0 = _sign(RSEED, R, 0, d);
+        bytes32[67] memory old1 = _sign(RSEED, R, 1, d);
+        vm.expectRevert(PrehensionVault.BadSignature.selector);
+        vault.initiateRecovery(newP, nextR, old0);
+        vm.expectRevert(PrehensionVault.BadSignature.selector);
+        vault.initiateRecovery(newP, nextR, old1);
+        // the replacement seed works at the new nonce
+        vault.initiateRecovery(newP, nextR, _sign(RSEED2, R, 1, d));
+        require(vault.pendingPrimary() == newP && vault.recovery() == nextR && vault.recoveryNonce() == 2, "new key used");
+    }
+
+    function test_setRecoveryDisableThenReenable() public {
+        require(_selfCall(vault, 0, abi.encodeCall(PrehensionVault.setRecovery, (bytes32(0)))), "disable");
+        require(vault.recovery() == bytes32(0) && vault.recoveryNonce() == 1, "disabled");
+
+        bytes32 p = keccak256("p");
+        bytes32 n1 = keccak256("n");
+        bytes32 d = vault.recoveryDigest(p, n1);
+        bytes32[67] memory junk;
+        bytes32[67] memory oldSig = _sign(RSEED, R, 0, d);
+        vm.expectRevert(PrehensionVault.RecoveryDisabled.selector);
+        vault.initiateRecovery(p, n1, junk);
+        vm.expectRevert(PrehensionVault.RecoveryDisabled.selector);
+        vault.initiateRecovery(p, n1, oldSig);
+
+        bytes32 fresh = _commit(RSEED2, R, 2);
+        require(_selfCall(vault, 1, abi.encodeCall(PrehensionVault.setRecovery, (fresh))), "re-enable");
+        require(vault.recovery() == fresh && vault.recoveryNonce() == 2, "re-enabled");
+
+        bytes32 nextR = _commit(RSEED2, R, 3);
+        bytes32 d2 = vault.recoveryDigest(p, nextR);
+        vault.initiateRecovery(p, nextR, _sign(RSEED2, R, 2, d2));
+        require(vault.pendingReadyAt() == block.timestamp + 3 days && vault.recovery() == nextR, "works again");
+    }
+
+    /// A pending attack is cancelled and the attacker's key chain can no longer re-initiate.
+    function test_setRecoveryKillsPendingAndLocksAttackerOut() public {
+        bytes32 attackerP = keccak256("attacker primary");
+        bytes32 attackerNext = _commit(RSEED, R, 1);
+        bytes32 d0 = vault.recoveryDigest(attackerP, attackerNext);
+        vault.initiateRecovery(attackerP, attackerNext, _sign(RSEED, R, 0, d0));
+        require(vault.pendingPrimary() == attackerP && vault.pendingReadyAt() != 0, "pending");
+
+        bytes32 newR = _commit(RSEED2, R, 2); // recoveryNonce is 1 now, so the new key is for nonce 2
+        require(_selfCall(vault, 0, abi.encodeCall(PrehensionVault.setRecovery, (newR))), "evict");
+        require(vault.pendingPrimary() == bytes32(0) && vault.pendingReadyAt() == 0, "pending cleared");
+        require(vault.recovery() == newR && vault.recoveryNonce() == 2, "rotated");
+
+        bytes32 nxt = _commit(RSEED, R, 3);
+        bytes32 d = vault.recoveryDigest(attackerP, nxt);
+        bytes32[67] memory s1 = _sign(RSEED, R, 1, d); // the key the attacker was holding
+        bytes32[67] memory s2 = _sign(RSEED, R, 2, d);
+        vm.expectRevert(PrehensionVault.BadSignature.selector);
+        vault.initiateRecovery(attackerP, nxt, s1);
+        vm.expectRevert(PrehensionVault.BadSignature.selector);
+        vault.initiateRecovery(attackerP, nxt, s2);
+
+        vm.warp(block.timestamp + 3 days);
+        vm.expectRevert(PrehensionVault.NoPendingRecovery.selector);
+        vault.finalizeRecovery();
+        require(vault.primary() == _commit(SEED, P, 1), "primary kept");
+    }
+
+    /// Built without recovery the constructor never checks the delay, so enabling later must not
+    /// open a recovery path with a sub-day veto window.
+    function test_setRecoveryRefusedWhenDelayTooShort() public {
+        PrehensionVaultFactory f = new PrehensionVaultFactory();
+        PrehensionVault v = f.create(PKS, _commit(SEED, P, 0), bytes32(0), 0, bytes32(uint256(1)));
+        require(!_selfCall(v, 0, abi.encodeCall(PrehensionVault.setRecovery, (_commit(RSEED2, R, 1)))), "must fail");
+        require(v.recovery() == bytes32(0) && v.recoveryNonce() == 0, "unchanged");
+        require(v.primaryNonce() == 1, "key still spent");
     }
 
     // ---------------- gas benchmarks (printed with -vvv) ----------------
