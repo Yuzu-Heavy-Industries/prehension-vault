@@ -2,7 +2,7 @@
 
 **EXPERIMENTAL, UNAUDITED R&D PRIMITIVE — DO NOT USE WITH REAL FUNDS.**
 
-Scope: `src/PrehensionVault.sol`, `src/PrehensionVaultFactory.sol`, `src/PrehensionSafeGuard.sol`, `scripts/wots.mjs`, `signer/prehension-signer.html`.
+Scope: `src/PrehensionVault.sol`, `src/PrehensionVaultFactory.sol`, `src/PrehensionSafeGuard.sol`, `src/PrehensionSafe8549Handler.sol`, `src/interfaces/IPostQuantumAccount.sol`, `scripts/wots.mjs`, `signer/prehension-signer.html`.
 
 ## 1. Adversary
 
@@ -66,6 +66,21 @@ The signer must still budget `callGas` honestly. Too small a signed budget fails
 - `newPrimary` must be a role 1 commitment for nonce = the vault's current `primaryNonce`, because that is the nonce it will be verified at. Tested in `test_recoveryAtNonzeroPrimaryNonce`.
 - Residual risk: if the primary seed is lost and the recovery seed is stolen, the thief wins after the delay. If both are lost, the vault is frozen forever. A watchtower that alerts on `RecoveryInitiated` is strongly recommended.
 
+### 6.1 Compromised recovery key: repeat-initiation griefing and its fix
+
+A thief holding the recovery seed (and not the primary) cannot take a vault whose owner is watching, because any primary `execute` cancels a pending recovery. But the thief can call `initiateRecovery` again and again: each call spends one recovery key, names a fresh `next` only the thief controls, replaces any pending recovery and restarts the delay. Before `setRecovery` existed, the owner had no way to touch the `recovery` commitment, so the only exit was to move everything to a new vault (and, for a deadbolted Safe, deploy a new guard and have the old vault approve `setGuard`). Each cancel also cost the owner a primary key and gas.
+
+Fix: `setRecovery(bytes32 newRecovery)` in `PrehensionVault`.
+
+- It is `msg.sender == address(this)` only (`OnlySelf`, the same guard as `runBatch`). The sole way in is a self-call inside a batch signed by the live primary key, so a stolen recovery seed cannot call it.
+- One `execute` with a self-call to `setRecovery(newCommitment)` evicts the old recovery key; no migration, no new vault, no new `PrehensionSafeGuard`.
+- `recoveryNonce` is incremented, so it stays strictly increasing. A non-zero `newCommitment` MUST be derived offline as a ROLE_RECOVERY commitment for nonce `recoveryNonce + 1` (the value `recoveryNonce` will have after the call). The old key and any in-flight recovery signature (the digest binds the old nonce) stop verifying immediately.
+- `setRecovery(bytes32(0))` disables recovery. `initiateRecovery` then reverts `RecoveryDisabled`. A later `setRecovery(freshCommitment)` (for the then-current `recoveryNonce + 1`) re-enables it.
+- A non-zero commitment is refused (`DelayTooShort`) if the vault was built with `recoveryDelay < MIN_RECOVERY_DELAY`. A vault created without recovery skips the delay check in its constructor, so without this check recovery could be switched on later with a veto window under a day.
+- The batch is all-or-nothing and the primary key is spent either way. If the batch fails (for example the call reverts), the primary key is still burnt but the recovery key is unchanged.
+- A pending recovery is cleared (and reported as cancelled) in `setRecovery` as defence in depth; `execute` has normally done it already.
+- Not solved: a thief who also holds the primary seed owns the vault regardless. A new commitment is not checked on chain, so a commitment derived for the wrong nonce silently bricks recovery until the next `setRecovery`. Derive it with `scripts/wots.mjs commit <pkSeed> <chainId> 2 <recoveryNonce+1>` and sanity-check the nonce against the vault first.
+
 ## 7. Safe deadbolt (`PrehensionSafeGuard`)
 
 Bound at deploy to one Safe and one PrehensionVault. Only the vault can call `setPanicLock`, `setDeadboltMode`, `approveSafeTx`, `revokeSafeTx`. Only the Safe can call the hooks.
@@ -82,11 +97,27 @@ Bound at deploy to one Safe and one PrehensionVault. Only the vault can call `se
 
 Limits:
 - **Safe v1.3 and v1.4 call no guard for module transactions.** On those versions, enable no modules. On v1.5 install the same contract with `setModuleGuard` as well.
-- Tests run against `test/PrehensionSafeGuard.t.sol:MockSafe`, which follows Safe's guard call order (signatures checked, nonce incremented, `checkTransaction`, execute, `checkAfterExecution`) but uses a plain keccak instead of Safe's EIP-712 hash. Not yet tested against real Safe bytecode on a fork.
+- Two layers of tests. `test/PrehensionSafeGuard.t.sol:MockSafe` follows Safe's guard call order (signatures checked, nonce incremented, `checkTransaction`, execute, `checkAfterExecution`) but uses a plain keccak instead of Safe's EIP-712 hash. `test/PrehensionSafeFork.t.sol` runs the guard against the canonical Safe v1.4.1 and v1.5.0 contracts on a Base fork (8 tests: `setGuard` install, unauthorized transaction reverts, an approved transaction runs once, panic lock blocks). Those tests skip when `FORK_RPC_URL` is unset. Those 8 cover `setGuard` transactions only; the Safe v1.5 module-guard path is exercised on real Safe bytecode by the fork tests in `test/ERC8549.t.sol`.
+- Module-transaction approvals carry no nonce and no expiry. `moduleTxHash` is built from chain id, Safe, `to`, `value`, `keccak256(data)`, operation and module, so an approval stays valid until it is consumed or the vault calls `revokeSafeTx` on it. Approve a module call only when you expect it to run soon, and revoke stale ones. Safe transaction approvals, by contrast, are tied to a Safe nonce and go stale when the nonce moves on.
 - The guard reads `nonce() - 1` from the Safe because Safe increments its nonce before calling the guard. A Safe variant that does otherwise would break approvals (fail closed, not open).
 - Liveness: with the panic lock on or `MODE_ALL`, losing the vault's seeds freezes the Safe for good. That is the price of a deadbolt.
 - Approvals are visible on chain before the Safe tx runs. They give nobody new power (the Safe tx still needs owner signatures), but they reveal intent.
 - Install order: owners call `setGuard(guard)` before the threat arrives. Once a quantum attacker holds the owner keys, it is too late to install anything.
+
+## 7.1 ERC-1271, modules, modes and ERC-8549
+
+**(a) Safe's stock fallback handler leaks ECDSA authority in mode 2.** A transaction guard only runs on Safe transactions. `CompatibilityFallbackHandler.isValidSignature` (ERC-1271) accepts owner ECDSA signatures without any transaction, so the guard never sees it and no vault approval is asked. Any contract that accepts ERC-1271 can then act on owner signatures alone: for example token `permit` or transfer-by-signature functions that support contract wallets, or Permit2 where an allowance to it already exists. The fork test shows the stock handler returning the ERC-1271 magic value in mode 2; a token withdrawal through it was not tested. **A deadbolted Safe that keeps the stock handler is exposed to this.** `PrehensionSafe8549Handler` has no `isValidSignature`, and switching back needs a vault approval. It keeps only the ERC-721 and ERC-1155 receiver callbacks. The cost: the Safe cannot sign logins, orders or other off-chain messages.
+
+**(b) Modules.** Safe v1.4.1 calls no guard for module transactions, so any enabled module can move funds and reconfigure the Safe without the vault. The handler lists every module as a classical and upgrade authority. Safe v1.5.0 can route module calls through `setModuleGuard(guard)`; in mode 2 those modules then need a vault approval and are listed as co-signers. The module guard slot is ignored on v1.4.1, so the handler only trusts it when `VERSION()` is `1.5.0`. Other versions are reported as unguarded.
+
+**(c) Mode 1 is labeled classical.** `MODE_HIGH_RISK` lets owners make zero-value calls without the vault, which includes ERC-20 `transfer` and `approve`. Owners are therefore classical authorities, the same as in mode 0. A panic lock counts as active protection in any mode.
+
+**(d) Two nuances against the ERC-8549 draft.**
+
+- `PQKeyRotated` is emitted by the vault, never by the Safe. An indexer watching a Safe must follow the vault (`guard.VAULT()`).
+- `finalizeRecovery` installs a new key commitment and keeps `primaryNonce`. The event fires, but the commitment changes while the index does not, which **does not meet the draft's rule 2** (the two change only together). Clients must not treat the index alone as identifying a key. Changing this would change which nonce a recovery commitment is derived for.
+
+ERC-8549 answers are claims made by code. A tracker should check the handler and vault bytecode against a reviewed build.
 
 ## 8. Signers and supply chain
 
@@ -96,4 +127,4 @@ Limits:
 
 ## 9. Not covered
 
-No audit, no formal verification, no fork test against a real Safe, no invariant fuzzing campaign, no static analysis (slither / aderyn) yet, no test on a live chain.
+No audit, no formal verification, no invariant fuzzing campaign, no static analysis (slither / aderyn) yet, no test on a live chain. Fork tests against real Safe v1.4.1 and v1.5.0 bytecode cover `setGuard`, `setModuleGuard` and the ERC-8549 handler (sections 7 and 7.1). The ERC-8549 code is unaudited too.
